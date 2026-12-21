@@ -1,1 +1,137 @@
-# Path_Sense
+# Path Sense
+
+Path Sense là nguyên mẫu C++ hỗ trợ nhận biết vật thể trong môi trường xung quanh. Hệ thống xử lý hình ảnh từ webcam hoặc video, xác định vị trí tương đối của vật thể và phát cảnh báo bằng giọng nói tiếng Việt theo ba vùng trái, giữa và phải.
+
+**Lưu ý an toàn:** Đây là nguyên mẫu phục vụ nghiên cứu và thử nghiệm trong môi trường có kiểm soát. Hệ thống có thể bỏ sót hoặc nhận diện sai vật thể. Mức độ gần được ước lượng từ kích thước khung bao trong ảnh, chưa phải khoảng cách đo bằng mét. Không dùng hệ thống làm căn cứ duy nhất để di chuyển hoặc tránh va chạm.
+
+## Chức năng
+
+- Nhận hình ảnh từ webcam hoặc tệp video.
+- Nhận diện vật thể bằng mô hình YOLO tương thích định dạng đầu ra ONNX của bộ xử lý.
+- Hiển thị khung bao, nhãn, độ tin cậy và vùng của vật thể.
+- Phân tích vị trí, chiều cao tương đối của khung bao và độ tin cậy để xếp mức ưu tiên.
+- Theo dõi vật thể qua nhiều khung hình để giảm cảnh báo chập chờn.
+- Phát một trong ba tệp giọng nói tiếng Việt theo vùng của vật thể được ưu tiên, có thời gian chờ giữa các cảnh báo.
+- Cho phép chọn model, file nhãn, thư mục âm thanh và các ngưỡng xử lý qua tham số dòng lệnh.
+
+## Công nghệ
+
+- C++17
+- OpenCV cho việc đọc và xử lý hình ảnh, hiển thị kết quả
+- ONNX Runtime để chạy mô hình nhận diện
+- YOLOv8 Open Images V7 và các model YOLO tương thích khác
+- Windows Multimedia API (PlaySoundW) để phát âm thanh trên Windows
+
+## Cấu trúc thư mục
+
+```text
+Path_Sense/
+  models/
+    yolov8s-oiv7.onnx
+    yolov8s-oiv7.names
+    yolo26s.onnx
+    yolo26n.onnx
+    yolo11n.onnx
+  sounds/
+    trai.wav
+    giua.wav
+    phai.wav
+  src/
+    main.cpp
+    detector.cpp
+    detector.hpp
+    spatial_logic.cpp
+    spatial_logic.hpp
+    audio_alert.cpp
+    audio_alert.hpp
+  yolov8s-oiv7.pt
+```
+
+File `.names` chứa tên lớp theo thứ tự của model. File `.pt` là trọng số để phục vụ việc nghiên cứu hoặc xuất model, ứng dụng sử dụng file `.onnx` khi chạy.
+
+## Cài đặt và biên dịch trên Windows
+
+1. Chuẩn bị trình biên dịch hỗ trợ C++17, chẳng hạn Visual Studio với bộ công cụ phát triển C++.
+2. Chuẩn bị thư viện phát triển OpenCV và ONNX Runtime. Chọn cùng kiến trúc với trình biên dịch và ứng dụng.
+3. Tạo dự án C++ dạng console, thêm các tệp `.cpp` và `.hpp` trong `src`.
+4. Cấu hình đường dẫn include tới thư mục chứa header OpenCV và ONNX Runtime.
+5. Cấu hình đường dẫn thư viện và liên kết các thư viện OpenCV cần dùng cho core, imgproc, highgui và videoio, thư viện import ONNX Runtime cùng `winmm.lib`.
+6. Biên dịch ứng dụng. Đặt các DLL phụ thuộc tương thích cạnh file thực thi hoặc trong đường dẫn mà Windows có thể tìm thấy.
+7. Đặt thư mục `models` và `sounds` cạnh file thực thi, hoặc chạy từ thư mục gốc dự án nếu file thực thi nằm ở đó.
+
+Repo hiện chưa cung cấp cấu hình build tự động. Đường dẫn include và thư viện cần được điều chỉnh theo nơi bạn cài OpenCV và ONNX Runtime.
+
+## Cách chạy
+
+Các ví dụ PowerShell dưới đây giả sử file `pathsense.exe` đã được biên dịch và nằm trong thư mục hiện tại.
+
+Mở webcam mặc định
+
+```powershell
+.\pathsense.exe
+```
+
+Chọn webcam hoặc đọc từ video
+
+```powershell
+.\pathsense.exe --camera 1
+.\pathsense.exe "D:\Videos\demo.mp4"
+```
+
+Chọn model và file nhãn
+
+```powershell
+.\pathsense.exe --model "models\yolov8s-oiv7.onnx" --labels "models\yolov8s-oiv7.names"
+```
+
+Điều chỉnh ngưỡng và thời gian cảnh báo
+
+```powershell
+.\pathsense.exe --conf 0.25 --iou 0.45 --threads 8 --cooldown 3000
+```
+
+Xem các tham số
+
+```powershell
+.\pathsense.exe --help
+```
+
+Nhấn `q` trong cửa sổ hiển thị để thoát.
+
+### Tham số
+
+| Tham số | Ý nghĩa |
+| --- | --- |
+| `--model <đường_dẫn>` | Chọn model ONNX. |
+| `--labels <đường_dẫn>` | Chọn file nhãn. Nếu bỏ qua, chương trình tìm file `.names` cùng tên cạnh model. |
+| `--sounds <thư_mục>` | Chọn thư mục chứa ba file WAV. |
+| `--camera <chỉ_số>` | Chọn webcam, mặc định là 0. |
+| `--threads <số>` | Số luồng xử lý intra-op của ONNX Runtime. |
+| `--conf <ngưỡng>` | Ngưỡng độ tin cậy trong khoảng 0 đến 1. |
+| `--iou <ngưỡng>` | Ngưỡng IoU cho NMS trong khoảng 0 đến 1. |
+| `--cooldown <ms>` | Khoảng chờ giữa các lần cảnh báo, tính bằng mili giây. |
+| `--all-classes` | Hiển thị tất cả lớp COCO khi dùng chế độ COCO. |
+
+Khi không chỉ định model, chương trình tìm lần lượt `yolov8s-oiv7.onnx`, `yolo26s.onnx`, `yolo26n.onnx` và `yolo11n.onnx` trong thư mục `models`.
+
+## Luồng xử lý
+
+1. OpenCV đọc khung hình từ camera hoặc video.
+2. Bộ phát hiện tiền xử lý ảnh và chạy model qua ONNX Runtime.
+3. Kết quả được lọc theo độ tin cậy và xử lý các khung bao trùng lặp bằng NMS.
+4. Bộ phân tích xác định vùng, ước lượng mức độ gần tương đối và tính điểm ưu tiên.
+5. Khi có vật thể ổn định được chọn, hệ thống phát tệp âm thanh tương ứng với vùng và hiển thị kết quả.
+
+## Xử lý lỗi thường gặp
+
+- **Không tìm thấy model:** Kiểm tra thư mục `models` hoặc truyền đường dẫn tuyệt đối bằng `--model`.
+- **Không tìm thấy âm thanh:** Kiểm tra `sounds/trai.wav`, `sounds/giua.wav`, `sounds/phai.wav` hoặc dùng `--sounds`. Trên Windows, chương trình dùng tiếng beep dự phòng nếu không phát được WAV.
+- **Không mở được webcam:** Kiểm tra quyền truy cập camera của Windows, thử đóng ứng dụng đang dùng camera hoặc đổi `--camera`.
+- **Thiếu DLL khi khởi động:** Kiểm tra DLL của OpenCV và ONNX Runtime có cùng kiến trúc với ứng dụng.
+- **Tên lớp không đúng:** Kiểm tra file `.names` có đúng thứ tự và số lượng lớp của model.
+
+## Hướng phát triển
+
+- Nghiên cứu tích hợp cảm biến chiều sâu để bổ sung phép đo khoảng cách.
+- Tối ưu độ trễ và thử nghiệm trên thiết bị nhỏ gọn.
+- Cải thiện cách phát cảnh báo và đánh giá khả năng sử dụng trong môi trường có kiểm soát.
