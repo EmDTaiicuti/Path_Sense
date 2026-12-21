@@ -4,8 +4,11 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 
 #include <opencv2/dnn.hpp>
@@ -16,8 +19,15 @@ namespace {
 
 constexpr int kCocoNumClasses = 80;
 constexpr int kYoloBoxChannels = 4;
-constexpr int kExpectedYoloChannels = kYoloBoxChannels + kCocoNumClasses;
+constexpr int kMaxSupportedClasses = 2000;
 constexpr int kLetterboxPadValue = 114;
+
+std::string trim_line_endings(std::string s) {
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    return s;
+}
 
 std::string shape_to_string(const std::vector<int64_t>& shape) {
     std::ostringstream oss;
@@ -114,6 +124,7 @@ Detector::Detector(const std::filesystem::path& model_path, const DetectorConfig
     }
 
     validate_model_io();
+    load_labels(model_path);
 
     // cap phat truoc cac buffer cho tien xu ly anh
     letterbox_buffer_.create(config_.input_height, config_.input_width, CV_8UC3);
@@ -138,6 +149,67 @@ std::string Detector::class_name_from_id(int class_id) {
         return kCocoClassNames[static_cast<size_t>(class_id)];
     }
     return "unknown";
+}
+
+std::string Detector::resolve_class_name(int class_id) const {
+    if (class_id >= 0 && static_cast<size_t>(class_id) < class_names_.size()) {
+        return class_names_[static_cast<size_t>(class_id)];
+    }
+    if (is_coco_model()) {
+        return class_name_from_id(class_id);
+    }
+    return "class_" + std::to_string(class_id);
+}
+
+void Detector::load_labels(const std::filesystem::path& model_path) {
+    class_names_.clear();
+    using_custom_labels_ = false;
+
+    std::filesystem::path labels_file = config_.labels_path;
+    const bool explicit_labels = !labels_file.empty();
+    if (!explicit_labels) {
+        // tu dong tim file .names cung ten dat canh file onnx
+        std::filesystem::path candidate = model_path;
+        candidate.replace_extension(".names");
+        std::error_code ec;
+        if (std::filesystem::exists(candidate, ec) && !ec &&
+            std::filesystem::is_regular_file(candidate, ec) && !ec) {
+            labels_file = candidate;
+        }
+    }
+
+    if (!labels_file.empty()) {
+        std::ifstream ifs(labels_file);
+        if (!ifs.is_open()) {
+            if (explicit_labels) {
+                throw std::runtime_error("khong mo duoc file nhan labels: " + labels_file.string());
+            }
+        } else {
+            std::string line;
+            while (std::getline(ifs, line)) {
+                line = trim_line_endings(line);
+                if (!line.empty()) {
+                    class_names_.push_back(std::move(line));
+                }
+            }
+            if (!class_names_.empty()) {
+                using_custom_labels_ = true;
+                if (static_cast<int>(class_names_.size()) != num_classes_) {
+                    std::cerr << "[detector] canh bao: so nhan trong " << labels_file.string()
+                              << " (" << class_names_.size() << ") khong khop so class cua model ("
+                              << num_classes_ << ").\n";
+                }
+                return;
+            }
+        }
+    }
+
+    if (num_classes_ == kCocoNumClasses) {
+        class_names_.assign(kCocoClassNames.begin(), kCocoClassNames.end());
+    } else {
+        std::cerr << "[detector] khong tim thay file .names cho model " << num_classes_
+                  << " class, se dung ten mac dinh class_<id>.\n";
+    }
 }
 
 void Detector::validate_model_io() {
@@ -195,7 +267,7 @@ void Detector::validate_model_io() {
     const std::vector<int64_t> model_output_shape = output_tensor_info.GetShape();
     if (model_output_shape.size() != 3) {
         throw std::runtime_error(
-            "output tensor phai co 3 chieu [1, 84, 8400] hoac [1, 8400, 84], nhung nhan duoc: " +
+            "output tensor phai co 3 chieu [1, 4+c, n] hoac [1, n, 4+c], nhung nhan duoc: " +
             shape_to_string(model_output_shape));
     }
     if (model_output_shape[0] != -1 && model_output_shape[0] != 1) {
@@ -204,12 +276,25 @@ void Detector::validate_model_io() {
             shape_to_string(model_output_shape));
     }
     if (model_output_shape[1] > 0 && model_output_shape[2] > 0) {
-        const bool is_channels_first = (model_output_shape[1] == kExpectedYoloChannels);
-        const bool is_anchors_first = (model_output_shape[2] == kExpectedYoloChannels);
-        if (!is_channels_first && !is_anchors_first) {
+        const int64_t d1 = model_output_shape[1];
+        const int64_t d2 = model_output_shape[2];
+        // xac dinh chieu kenh (4 + so class) theo chieu nho hon
+        const int64_t channel_dim = (d1 < d2) ? d1 : d2;
+        const int64_t detected_classes = channel_dim - kYoloBoxChannels;
+        if (detected_classes < 1 || detected_classes > kMaxSupportedClasses) {
             throw std::runtime_error(
-                "output shape khong ho tro (ky vong [1, 84, 8400] hoac [1, 8400, 84]): " +
+                "output shape khong ho tro (ky vong [1, 4+c, n] hoac [1, n, 4+c]): " +
                 shape_to_string(model_output_shape));
+        }
+        // bao ve truong hop yolov5 cu co kenh objectness (85 = 4 + 1 + 80)
+        if (detected_classes == 81 && !config_.labels_path.empty()) {
+            num_classes_ = static_cast<int>(detected_classes);
+        } else if (detected_classes == 81) {
+            throw std::runtime_error(
+                "phat hien 85 kenh output (co the la yolov5 co objectness, khong ho tro mac dinh): " +
+                shape_to_string(model_output_shape));
+        } else {
+            num_classes_ = static_cast<int>(detected_classes);
         }
     }
     last_output_shape_ = model_output_shape;
@@ -336,19 +421,31 @@ std::vector<Detection> Detector::postprocess(
     int64_t num_channels = 0;
     int64_t num_anchors = 0;
 
-    if (shape[1] == kExpectedYoloChannels && shape[2] > 0) {
+    if (shape[1] > kYoloBoxChannels && shape[2] > 0 && shape[1] < shape[2]) {
         channels_first = true;
         num_channels = shape[1];
         num_anchors = shape[2];
-    } else if (shape[2] == kExpectedYoloChannels && shape[1] > 0) {
+    } else if (shape[2] > kYoloBoxChannels && shape[1] > 0 && shape[2] < shape[1]) {
         channels_first = false;
         num_anchors = shape[1];
         num_channels = shape[2];
     } else {
         throw std::runtime_error(
-            "output shape thuc te khong ho tro (ky vong [1, 84, n] hoac [1, n, 84], khong objectness): " +
+            "output shape thuc te khong ho tro (ky vong [1, 4+c, n] hoac [1, n, 4+c]): " +
             shape_to_string(shape));
     }
+
+    const int detected_classes = static_cast<int>(num_channels - kYoloBoxChannels);
+    if (detected_classes < 1 || detected_classes > kMaxSupportedClasses) {
+        throw std::runtime_error(
+            "so class thuc te khong hop le: " + std::to_string(detected_classes));
+    }
+    if (detected_classes == 81 && !using_custom_labels_) {
+        throw std::runtime_error(
+            "phat hien 85 kenh output (co the la model co objectness, khong ho tro mac dinh): " +
+            shape_to_string(shape));
+    }
+    num_classes_ = detected_classes;
 
     const float* raw_data = output_tensor.GetTensorData<float>();
     if (raw_data == nullptr) {
@@ -364,26 +461,57 @@ std::vector<Detection> Detector::postprocess(
         return raw_data[anchor * num_channels + channel];
     };
 
+    // quet argmax toi uu cache cho ca model nhieu class (vd: 601 class oiv7)
+    const size_t anchor_count = static_cast<size_t>(num_anchors);
+    best_scores_buffer_.assign(anchor_count, 0.0f);
+    best_classes_buffer_.assign(anchor_count, -1);
+
+    if (channels_first) {
+        for (int c = 0; c < detected_classes; ++c) {
+            const float* class_row =
+                raw_data + static_cast<int64_t>(kYoloBoxChannels + c) * num_anchors;
+            for (size_t i = 0; i < anchor_count; ++i) {
+                const float score = class_row[i];
+                if (score > best_scores_buffer_[i]) {
+                    best_scores_buffer_[i] = score;
+                    best_classes_buffer_[i] = c;
+                }
+            }
+        }
+    } else {
+        for (size_t i = 0; i < anchor_count; ++i) {
+            const float* anchor_row =
+                raw_data + static_cast<int64_t>(i) * num_channels + kYoloBoxChannels;
+            float best_score = 0.0f;
+            int best_class = -1;
+            for (int c = 0; c < detected_classes; ++c) {
+                const float score = anchor_row[c];
+                if (score > best_score) {
+                    best_score = score;
+                    best_class = c;
+                }
+            }
+            best_scores_buffer_[i] = best_score;
+            best_classes_buffer_[i] = best_class;
+        }
+    }
+
+    // chi ap dung bo loc 6 class coco khi model la coco 80 class va khong bat --all-classes
+    const bool apply_coco_filter = is_coco_model() && !config_.all_coco_classes;
+
     // gom candidate theo tung class de chay nms doc lap theo class
     std::unordered_map<int, std::vector<cv::Rect>> boxes_by_class;
     std::unordered_map<int, std::vector<float>> scores_by_class;
 
     for (int64_t i = 0; i < num_anchors; ++i) {
-        // tim diem class cao nhat trong toan bo 80 class coco (khong nhan objectness)
-        int best_class_id = -1;
-        float best_score = 0.0f;
-        for (int c = 0; c < kCocoNumClasses; ++c) {
-            const float score = at_value(kYoloBoxChannels + c, i);
-            if (score > best_score) {
-                best_score = score;
-                best_class_id = c;
-            }
-        }
+        const size_t idx = static_cast<size_t>(i);
+        const float best_score = best_scores_buffer_[idx];
+        const int best_class_id = best_classes_buffer_[idx];
 
-        if (best_score < config_.confidence_threshold) {
+        if (best_score < config_.confidence_threshold || best_class_id < 0) {
             continue;
         }
-        if (!config_.all_coco_classes && !is_allowed_class(best_class_id)) {
+        if (apply_coco_filter && !is_allowed_class(best_class_id)) {
             continue;
         }
 
@@ -446,7 +574,7 @@ std::vector<Detection> Detector::postprocess(
             config_.nms_iou_threshold,
             keep_indices);
 
-        const std::string label = class_name_from_id(class_id);
+        const std::string label = resolve_class_name(class_id);
         for (int idx : keep_indices) {
             Detection det;
             det.class_id = class_id;

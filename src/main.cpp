@@ -41,9 +41,13 @@ struct AppOptions {
     int camera_index = 0;
     std::filesystem::path video_path;
     std::filesystem::path model_path;
+    std::filesystem::path labels_path;
     std::filesystem::path sounds_dir;
     bool custom_model = false;
+    bool custom_labels = false;
     bool custom_sounds = false;
+    bool custom_threads = false;
+    bool custom_conf = false;
     int intra_op_threads = 4;
     float conf_threshold = 0.35f;
     float nms_iou_threshold = 0.45f;
@@ -95,14 +99,15 @@ void print_usage(const char* prog_name) {
         << "  " << prog_name << "                          mo webcam mac dinh (0)\n"
         << "  " << prog_name << " \"duong/dan/video.mp4\"    doc tu file video\n"
         << "Tuy chon:\n"
-        << "  --model <duong_dan>      duong dan toi file onnx (mac dinh: yolo26s/yolo26n/yolo11n)\n"
+        << "  --model <duong_dan>      duong dan toi file onnx (mac dinh: yolov8s-oiv7/yolo26s/yolo26n/yolo11n)\n"
+        << "  --labels <duong_dan>     file .names chua ten cac class (tu dong tim canh model neu bo qua)\n"
         << "  --sounds <thu_muc>       thu muc chua trai.wav, giua.wav, phai.wav\n"
         << "  --camera <chi_so>        chi so webcam (mac dinh: 0)\n"
-        << "  --threads <so_luong>     so thread intra-op cua onnx runtime (mac dinh: 4)\n"
-        << "  --conf <nguong>          nguong confidence tu 0 den 1 (mac dinh: 0.35)\n"
+        << "  --threads <so_luong>     so thread intra-op (mac dinh: 8 cho oiv7, 4 cho coco)\n"
+        << "  --conf <nguong>          nguong confidence tu 0 den 1 (mac dinh: 0.25 cho oiv7, 0.35 cho coco)\n"
         << "  --iou <nguong>           nguong iou cho nms tu 0 den 1 (mac dinh: 0.45)\n"
         << "  --cooldown <ms>          thoi gian cho canh bao am thanh (mac dinh: 3000)\n"
-        << "  --all-classes            hien thi toan bo 80 class coco (huu ich khi test trong nha)\n"
+        << "  --all-classes            hien thi toan bo 80 class coco (voi model oiv7 luon hien du 601 class)\n"
         << "  --help                   hien thi huong dan\n";
 }
 
@@ -153,6 +158,15 @@ bool parse_args(int argc, char* argv[], AppOptions& options, bool& show_help) {
             options.custom_model = true;
             continue;
         }
+        if (arg == "--labels") {
+            if (i + 1 >= argc) {
+                std::cerr << "[loi] thieu gia tri cho --labels\n";
+                return false;
+            }
+            options.labels_path = std::filesystem::path(argv[++i]);
+            options.custom_labels = true;
+            continue;
+        }
         if (arg == "--sounds") {
             if (i + 1 >= argc) {
                 std::cerr << "[loi] thieu gia tri cho --sounds\n";
@@ -177,6 +191,7 @@ bool parse_args(int argc, char* argv[], AppOptions& options, bool& show_help) {
                 std::cerr << "[loi] gia tri khong hop le cho --threads (phai >= 0)\n";
                 return false;
             }
+            options.custom_threads = true;
             continue;
         }
         if (arg == "--conf") {
@@ -185,6 +200,7 @@ bool parse_args(int argc, char* argv[], AppOptions& options, bool& show_help) {
                 std::cerr << "[loi] gia tri khong hop le cho --conf (phai trong [0, 1])\n";
                 return false;
             }
+            options.custom_conf = true;
             continue;
         }
         if (arg == "--iou") {
@@ -377,6 +393,7 @@ int main(int argc, char* argv[]) {
         const std::filesystem::path exe_dir = get_executable_dir(argv[0]);
         if (!options.custom_model) {
             const std::filesystem::path candidates[] = {
+                std::filesystem::path("models") / "yolov8s-oiv7.onnx",
                 std::filesystem::path("models") / "yolo26s.onnx",
                 std::filesystem::path("models") / "yolo26n.onnx",
                 std::filesystem::path("models") / "yolo11n.onnx",
@@ -399,6 +416,16 @@ int main(int argc, char* argv[]) {
             options.sounds_dir = resolve_default_resource(exe_dir, std::filesystem::path("sounds"));
         }
 
+        // toi uu mac dinh thread va conf theo dong model oiv7 (601 class) hay coco (80 class)
+        const std::string model_filename = options.model_path.filename().string();
+        const bool looks_like_oiv7 = (model_filename.find("oiv7") != std::string::npos);
+        if (!options.custom_threads) {
+            options.intra_op_threads = looks_like_oiv7 ? 8 : 4;
+        }
+        if (!options.custom_conf) {
+            options.conf_threshold = looks_like_oiv7 ? 0.25f : 0.35f;
+        }
+
         print_safety_notice();
         std::cout << "[info] model: " << options.model_path.string() << "\n";
         std::cout << "[info] sounds: " << options.sounds_dir.string() << "\n";
@@ -409,13 +436,23 @@ int main(int argc, char* argv[]) {
         detector_config.nms_iou_threshold = options.nms_iou_threshold;
         detector_config.intra_op_num_threads = options.intra_op_threads;
         detector_config.all_coco_classes = options.all_classes;
+        if (options.custom_labels) {
+            detector_config.labels_path = options.labels_path;
+        }
 
         pathsense::Detector detector(options.model_path, detector_config);
+        std::string class_mode;
+        if (!detector.is_coco_model()) {
+            class_mode = "all-" + std::to_string(detector.num_classes());
+        } else {
+            class_mode = detector.config().all_coco_classes ? "all-80-coco" : "6-urban";
+        }
         std::cout << "[info] da load model thanh cong. input=" << detector.input_name()
                   << ", output=" << detector.output_name()
+                  << ", total_classes=" << detector.num_classes()
+                  << ", mode=" << class_mode
                   << ", threads=" << detector.config().intra_op_num_threads
                   << ", conf=" << detector.config().confidence_threshold
-                  << ", classes=" << (detector.config().all_coco_classes ? "all-80-coco" : "6-urban")
                   << "\n";
 
         // khoi tao module logic khong gian
