@@ -10,7 +10,27 @@ Bản này giữ các model, âm thanh và chức năng nhận diện của v1, 
 - Cảnh báo khi hình ảnh quá tối hoặc khi camera gặp lỗi, đồng thời thử mở lại camera khi mất khung hình.
 - Bổ sung `tools/export_street_model.py` để thử xuất model với danh sách nhãn đường phố.
 
-Các dấu hiệu gần, chuyển động và nguy hiểm đều dựa trên quy tắc ước lượng từ ảnh. Cần thử nghiệm thực tế trước khi đánh giá độ tin cậy. Model `street.onnx` chưa được kèm trong bản ghép.
+Các dấu hiệu gần, chuyển động và nguy hiểm đều dựa trên quy tắc ước lượng từ ảnh. Cần thử nghiệm thực tế trước khi đánh giá độ tin cậy.
+
+## Model đường phố YOLOE-26s
+
+Đã xuất `models/street.onnx` và `models/street.names` với 21 nhãn, gồm người, xe, cầu thang, lề đường, ổ gà và miệng cống hở. Model dùng nhãn văn bản cố định khi xuất. Đã kiểm tra nạp và chạy suy luận bằng ONNX Runtime trên CPU. Chưa đánh giá độ chính xác với ổ gà hoặc cống trên đường thực tế.
+
+Sau khi biên dịch ứng dụng C++, chạy thử bằng PowerShell
+
+```powershell
+.\pathsense.exe --model "models\street.onnx" --labels "models\street.names" --conf 0.2
+```
+
+Ngưỡng 0.2 chỉ là điểm bắt đầu để thử nghiệm. Model mặc định vẫn là model cũ. Hãy so sánh hai model trên video thực tế trước khi sử dụng. Luôn dùng gậy và không dựa duy nhất vào cảnh báo của ứng dụng để di chuyển.
+
+## Âm thanh tiếng Việt
+
+Thư mục `sounds/` có 23 câu giọng tổng hợp tiếng Việt theo danh sách hai đợt và trạng thái hệ thống. Các file mới là WAV PCM 16-bit mono, 22.050 Hz. Ba file `trai.wav`, `giua.wav`, `phai.wav` là bản stereo dành cho cơ chế phát hướng hiện tại.
+
+Mã C++ hiện phát hướng và tiếng bíp khẩn cấp. Các câu tên vật thể và trạng thái được cung cấp để tích hợp tiếp, chưa được gọi tự động trong ứng dụng.
+
+Có thể tạo lại giọng bằng `tools/generate-voice.ps1` trên Windows với FFmpeg và kết nối mạng. Script gửi các câu đến dịch vụ đọc văn bản của Google.
 
 Path Sense là nguyên mẫu C++ hỗ trợ nhận biết vật thể trong môi trường xung quanh. Hệ thống xử lý hình ảnh từ webcam hoặc video, xác định vị trí tương đối của vật thể và phát cảnh báo bằng giọng nói tiếng Việt theo ba vùng trái, giữa và phải.
 
@@ -71,7 +91,13 @@ File `.names` chứa tên lớp theo thứ tự của model. File `.pt` là tr�
 6. Biên dịch ứng dụng. Đặt các DLL phụ thuộc tương thích cạnh file thực thi hoặc trong đường dẫn mà Windows có thể tìm thấy.
 7. Đặt thư mục `models` và `sounds` cạnh file thực thi, hoặc chạy từ thư mục gốc dự án nếu file thực thi nằm ở đó.
 
-Repo hiện chưa cung cấp cấu hình build tự động. Đường dẫn include và thư viện cần được điều chỉnh theo nơi bạn cài OpenCV và ONNX Runtime.
+Repo có script build bằng MSYS2 MinGW64. Sau khi cài OpenCV cho MinGW64 và tải ONNX Runtime SDK Windows x64 phiên bản tương thích, chạy từ thư mục dự án
+
+```powershell
+.\tools\build-windows.ps1 -OnnxSdk "C:\path\to\onnxruntime-win-x64-1.32.0"
+```
+
+Script tạo `pathsense.exe` ở thư mục gốc. Khi chạy, Windows cần các DLL của OpenCV và MinGW64 cùng kiến trúc. Có thể thêm thư mục `bin` của MinGW64 vào PATH hoặc đặt các DLL cần thiết cạnh file thực thi. Dùng DLL ONNX Runtime khớp với SDK khi build.
 
 ## Cách chạy
 
