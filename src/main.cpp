@@ -471,6 +471,7 @@ int main(int argc, char* argv[]) {
             cap.open(options.camera_index);
             if (!cap.isOpened()) {
                 std::cerr << "[loi] khong mo duoc webcam so " << options.camera_index << ".\n";
+                pathsense::AudioAlert::system_fault();
                 audio_alert.stop();
                 return 2;
             }
@@ -478,6 +479,7 @@ int main(int argc, char* argv[]) {
             std::error_code ec;
             if (!std::filesystem::exists(options.video_path, ec) || ec) {
                 std::cerr << "[loi] khong tim thay file video: " << options.video_path.string() << "\n";
+                pathsense::AudioAlert::system_fault();
                 audio_alert.stop();
                 return 2;
             }
@@ -485,6 +487,7 @@ int main(int argc, char* argv[]) {
             cap.open(options.video_path.string());
             if (!cap.isOpened()) {
                 std::cerr << "[loi] khong mo duoc file video: " << options.video_path.string() << "\n";
+                pathsense::AudioAlert::system_fault();
                 audio_alert.stop();
                 return 2;
             }
@@ -499,6 +502,8 @@ int main(int argc, char* argv[]) {
         auto prev_tick = std::chrono::steady_clock::now();
         int consecutive_failures = 0;
         int exit_code = 0;
+
+        auto dark_since = std::chrono::steady_clock::now();
 
         // buoc 6-13: vong lap xu ly chinh
         while (true) {
@@ -524,16 +529,29 @@ int main(int argc, char* argv[]) {
                     std::cout << "[info] video da ket thuc.\n";
                     break;
                 }
-                ++consecutive_failures;
-                if (consecutive_failures >= kMaxConsecutiveCameraFailures) {
-                    std::cerr << "[loi] khong doc duoc frame tu webcam sau "
-                              << consecutive_failures << " lan thu lien tiep.\n";
-                    exit_code = 3;
-                    break;
+                if (++consecutive_failures >= kMaxConsecutiveCameraFailures) {
+                    // khong tu thoat: bao loi bang am thanh va thu mo lai camera
+                    std::cerr << "[loi] mat camera, dang thu ket noi lai...\n";
+                    pathsense::AudioAlert::system_fault();
+                    cap.release();
+                    cap.open(options.camera_index);
+                    consecutive_failures = 0;
                 }
+                const int k = cv::waitKey(100);
+                if (k == 'q' || k == 'Q' || k == 27) break;
                 continue;
             }
             consecutive_failures = 0;
+
+            // camera bi che hoac qua toi: he thong dang "mu", phai bao cho nguoi dung
+            const cv::Scalar mean = cv::mean(frame);
+            const bool dark = (mean[0] + mean[1] + mean[2]) / 3.0 < 25.0;
+            if (!dark) {
+                dark_since = frame_start;
+            } else if (frame_start - dark_since > std::chrono::seconds(2)) {
+                pathsense::AudioAlert::system_fault();
+                dark_since = frame_start + std::chrono::seconds(3);
+            }
 
             double inference_ms = 0.0;
             const std::vector<pathsense::Detection> detections =
@@ -545,7 +563,8 @@ int main(int argc, char* argv[]) {
             if (spatial_result.top_alert.has_value()) {
                 audio_alert.submit_alert(
                     spatial_result.top_alert->region,
-                    spatial_result.top_alert->priority);
+                    spatial_result.top_alert->priority,
+                    spatial_result.top_alert->is_urgent);
             }
 
             draw_debug_overlay(frame, spatial_result, smoothed_fps, inference_ms, last_frame_ms);
@@ -573,12 +592,15 @@ int main(int argc, char* argv[]) {
         return exit_code;
     } catch (const Ort::Exception& ex) {
         std::cerr << "[loi onnx runtime] " << ex.what() << "\n";
+        pathsense::AudioAlert::system_fault();
         return 10;
     } catch (const cv::Exception& ex) {
         std::cerr << "[loi opencv] " << ex.what() << "\n";
+        pathsense::AudioAlert::system_fault();
         return 11;
     } catch (const std::exception& ex) {
         std::cerr << "[loi] " << ex.what() << "\n";
+        pathsense::AudioAlert::system_fault();
         return 12;
     }
 }

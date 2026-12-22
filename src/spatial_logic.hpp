@@ -53,6 +53,7 @@ struct AnalyzedObject {
     int track_id = -1;
     int stable_frames = 0;
     bool is_stable = false;
+    bool is_urgent = false;
 };
 
 // ket qua phan tich mot frame gom toan bo vat the va mot canh bao uu tien cao nhat
@@ -86,6 +87,8 @@ private:
         cv::Rect bbox;
         int hits = 0;
         int missed = 0;
+        float smooth_height = 0.0f;
+        float growth = 0.0f;  // toc do to ra moi frame
     };
 
     Region classify_region(const cv::Rect& bbox, int frame_width) const noexcept;

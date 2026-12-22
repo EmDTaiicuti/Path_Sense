@@ -1,6 +1,7 @@
 #include "spatial_logic.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 
@@ -43,6 +44,17 @@ bool is_higher_priority(
     }
     // buoc cuoi: dam bao thu tu on dinh theo class id
     return candidate.detection.class_id < current_best.detection.class_id;
+}
+
+// vat nguy hiem can bao som va uu tien cao (ten class COCO va Open Images)
+bool is_hazard(std::string n) {
+    std::transform(n.begin(), n.end(), n.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* k : {"car", "bus", "truck", "motorcycle", "bicycle", "van", "taxi",
+                          "vehicle", "land vehicle", "train", "stairs", "pothole", "open manhole"}) {
+        if (n == k) return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -93,6 +105,14 @@ void SpatialAnalyzer::reset() {
 Region SpatialAnalyzer::classify_region(const cv::Rect& bbox, int frame_width) const noexcept {
     const float center_x =
         static_cast<float>(bbox.x) + 0.5f * static_cast<float>(bbox.width);
+    // khung bao che qua nua vung giua thi coi la chan duong di
+    const float third = static_cast<float>(frame_width) / 3.0f;
+    const float overlap =
+        std::min(static_cast<float>(bbox.x + bbox.width), 2.0f * third) -
+        std::max(static_cast<float>(bbox.x), third);
+    if (overlap >= 0.5f * third) {
+        return Region::Center;
+    }
     const float norm_x = center_x / static_cast<float>(frame_width);
     if (norm_x < (1.0f / 3.0f)) {
         return Region::Left;
@@ -255,7 +275,35 @@ SpatialResult SpatialAnalyzer::analyze(
         obj.stable_frames = det_stable_frames[d];
         obj.is_stable = (obj.stable_frames >= config_.min_stable_frames);
 
-        if (obj.is_stable) {
+        const bool hazard = is_hazard(obj.detection.class_name);
+        bool approaching = false;
+        for (auto& track : tracks_) {
+            if (track.id != obj.track_id) continue;
+            if (track.smooth_height > 0.0f) {
+                const float previous = track.smooth_height;
+                track.smooth_height = 0.6f * previous + 0.4f * obj.height_ratio;
+                track.growth = 0.7f * track.growth + 0.3f * (track.smooth_height - previous);
+            } else {
+                track.smooth_height = obj.height_ratio;
+            }
+            approaching = track.growth > 0.006f && obj.height_ratio > 0.10f;
+        }
+        // day khung sat mep duoi anh: vat thap nhung co the dang o ngay truoc chan
+        const bool at_feet =
+            detections[d].bbox.y + detections[d].bbox.height >= 0.92f * frame_height &&
+            obj.height_ratio >= 0.12f;
+        // nguy hiem duoi mat dat thuong det trong anh: xet theo vi tri day khung
+        const std::string& label = obj.detection.class_name;
+        const bool ground = (label == "pothole" || label == "open manhole" || label == "curb") &&
+            detections[d].bbox.y + detections[d].bbox.height >= 0.70f * frame_height;
+        const bool relevant = ground || obj.proximity != ProximityLevel::Small || at_feet ||
+                              approaching || (hazard && obj.height_ratio >= 0.15f);
+        obj.is_urgent = (ground && label != "curb") || obj.proximity == ProximityLevel::VeryNear ||
+                        (hazard && (approaching || obj.proximity == ProximityLevel::Near));
+        if (hazard) obj.priority += 0.25f;
+        if (obj.is_urgent) obj.priority += 1.0f;
+
+        if (obj.is_stable && relevant) {
             if (!result.top_alert.has_value() ||
                 is_higher_priority(obj, *result.top_alert, frame_center_x)) {
                 result.top_alert = obj;

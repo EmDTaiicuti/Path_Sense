@@ -1,5 +1,6 @@
 #include "audio_alert.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <system_error>
 
@@ -101,7 +102,28 @@ void AudioAlert::prepare_wav_paths(const std::filesystem::path& sounds_dir) {
     }
 }
 
-void AudioAlert::submit_alert(Region region, float priority) {
+// canh bao khan duoc chen ngang: sau 1.3 s (du het cau noi), neu moi khan hoac doi huong.
+// Cung mot nguy hiem thi lap lai sau 2 s.
+bool AudioAlert::in_cooldown(
+    std::chrono::steady_clock::time_point now, bool urgent, Region region) const {
+    if (!has_alerted_) return false;
+    auto wait = cooldown_;
+    if (urgent) {
+        const bool is_new = !last_urgent_ || region != last_region_;
+        wait = std::min(wait, std::chrono::milliseconds(is_new ? 1300 : 2000));
+    }
+    return (now - last_alert_start_time_) < wait;
+}
+
+void AudioAlert::system_fault() {
+#ifdef _WIN32
+    for (int i = 0; i < 3; ++i) Beep(400, 250);
+#else
+    std::cout << "\a[audio] LOI HE THONG" << std::endl;
+#endif
+}
+
+void AudioAlert::submit_alert(Region region, float priority, bool urgent) {
     const auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -109,12 +131,12 @@ void AudioAlert::submit_alert(Region region, float priority) {
             return;
         }
         // bo qua ngay neu dang trong thoi gian cooldown de khong tich luy canh bao cu
-        if (has_alerted_ && (now - last_alert_start_time_) < cooldown_) {
+        if (in_cooldown(now, urgent, region)) {
             return;
         }
         // chi giu canh bao co do uu tien cao nhat va moi nhat
         if (!pending_alert_.has_value() || priority >= pending_alert_->priority) {
-            pending_alert_ = PendingAlert{region, priority, now};
+            pending_alert_ = PendingAlert{region, priority, urgent, now};
             cv_.notify_one();
         }
     }
@@ -169,7 +191,7 @@ void AudioAlert::worker_loop() {
 
             const auto now = std::chrono::steady_clock::now();
             // kiem tra lai cooldown va tuoi tho canh bao truoc khi phat
-            if (has_alerted_ && (now - last_alert_start_time_) < cooldown_) {
+            if (in_cooldown(now, alert.urgent, alert.region)) {
                 continue;
             }
             if ((now - alert.created_at) > kMaxAlertStaleAge) {
@@ -179,15 +201,22 @@ void AudioAlert::worker_loop() {
             // tinh cooldown tu thoi diem bat dau phat canh bao
             has_alerted_ = true;
             last_alert_start_time_ = now;
+            last_urgent_ = alert.urgent;
+            last_region_ = alert.region;
         }
 
-        play_region_alert(alert.region);
+        play_region_alert(alert.region, alert.urgent);
     }
 }
 
-void AudioAlert::play_region_alert(Region region) {
+void AudioAlert::play_region_alert(Region region, bool urgent) {
     const size_t idx = region_index(region);
 #ifdef _WIN32
+    if (urgent) {
+        // hai tieng bip cao truoc cau noi de phan biet nguy hiem
+        Beep(1500, 90);
+        Beep(1500, 90);
+    }
     if (wav_available_[idx]) {
         const std::wstring wide_path = wav_paths_[idx].wstring();
         // snd_async giup ham tra ve ngay va stop() cat duoc am thanh tuc thi
@@ -202,7 +231,7 @@ void AudioAlert::play_region_alert(Region region) {
     Beep(fallback_beep_freq(region), kFallbackBeepDurationMs);
 #else
     (void)idx;
-    std::cout << "[audio] canh bao vung: " << region_to_string(region) << "\n";
+    std::cout << (urgent ? "[audio] KHAN CAP vung: " : "[audio] canh bao vung: ") << region_to_string(region) << "\n";
 #endif
 }
 

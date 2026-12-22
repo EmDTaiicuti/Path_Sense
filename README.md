@@ -1,5 +1,17 @@
 # Path Sense
 
+## Bản ghép v1 và v2
+
+Bản này giữ các model, âm thanh và chức năng nhận diện của v1, đồng thời bổ sung các thay đổi từ v2.
+
+- Ưu tiên một số nhóm vật thể và cảnh báo khẩn bằng hai tiếng bíp trước giọng đọc.
+- Theo dõi thay đổi kích thước khung bao để ước lượng xu hướng tiến gần.
+- Điều chỉnh phân vùng khi khung bao phủ phần lớn vùng giữa.
+- Cảnh báo khi hình ảnh quá tối hoặc khi camera gặp lỗi, đồng thời thử mở lại camera khi mất khung hình.
+- Bổ sung `tools/export_street_model.py` để thử xuất model với danh sách nhãn đường phố.
+
+Các dấu hiệu gần, chuyển động và nguy hiểm đều dựa trên quy tắc ước lượng từ ảnh. Cần thử nghiệm thực tế trước khi đánh giá độ tin cậy. Model `street.onnx` chưa được kèm trong bản ghép.
+
 Path Sense là nguyên mẫu C++ hỗ trợ nhận biết vật thể trong môi trường xung quanh. Hệ thống xử lý hình ảnh từ webcam hoặc video, xác định vị trí tương đối của vật thể và phát cảnh báo bằng giọng nói tiếng Việt theo ba vùng trái, giữa và phải.
 
 **Lưu ý an toàn:** Đây là nguyên mẫu phục vụ nghiên cứu và thử nghiệm trong môi trường có kiểm soát. Hệ thống có thể bỏ sót hoặc nhận diện sai vật thể. Mức độ gần được ước lượng từ kích thước khung bao trong ảnh, chưa phải khoảng cách đo bằng mét. Không dùng hệ thống làm căn cứ duy nhất để di chuyển hoặc tránh va chạm.
